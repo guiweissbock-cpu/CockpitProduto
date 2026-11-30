@@ -536,6 +536,7 @@ def montar(d, ex, rev_rows):
     ph["FAROIS"] = farois
     ph["CHURN"] = _churn_html(CH, ch_avg)
     ph["EVOL25"] = _evol25(ex.get("mau25_serie", []))
+    ph["PDIPED"] = _pdi_pedidos(ex.get("pdi_pedidos", []))
     ct, us = d["contas"], d["usuarios"]
     card = lambda lab, val, sub, cls="": f'<div class="card"><div class="kpi-label">{lab}</div><div class="kpi-value {cls}">{val}</div><div class="kpi-sub">{sub}</div></div>'
     ph["BASE"] = (card("Contas ativas hoje", ni(ct["ativas"]), f"{br(ct['ativas'] / ct['total'] * 100)}% de {ni(ct['total'])} contas", "green")
@@ -643,6 +644,48 @@ def _evol25(S):
             f'{ml(u["mes"])} {txt} {br(abs(d))} p.p. vs. {ml(a["mes"])}</span></div>'
             f'<div class="cols"><div class="box">{graf}</div><div class="box tbl"><table><tr><th>Mês</th><th class="n">Contas</th><th class="n">MAU &lt; 25%</th><th class="n">% das contas</th><th class="n">vs. mês anterior</th></tr>{linhas}</table>'
             f'<p class="note">Só meses fechados. Contas que deram churn no caminho não entram, por isso os meses antigos têm menos contas.</p></div></div>')
+
+
+PDI_ST = {"Feito no prazo": "ok", "Feito com atraso": "warn", "Falta aprovar": "info", "No prazo": "info",
+          "Atrasado · falta aprovar": "bad", "Atrasado": "bad", "Aguardando cliente": "warn", "Cancelado": "info"}
+
+
+def _pdi_pedidos(P):
+    """Pedidos de PDI: quem pediu, empresa, CSM, entrega, aprovacao, tempo e status (SLA de 2 dias). Pedido do Gui 30/11."""
+    if not P:
+        return ""
+    def dt(v):
+        return "—" if not v else f"{str(v)[8:10]}/{str(v)[5:7]}"
+    def dias(v):
+        try:
+            return "—" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{br(float(v))} d"
+        except (TypeError, ValueError):
+            return "—"
+    val = [r for r in P if r.get("status") != "Cancelado"]
+    feitos = [r for r in val if str(r.get("status", "")).startswith("Feito")]
+    prazo = sum(1 for r in feitos if r["status"] == "Feito no prazo")
+    atras = [r for r in val if str(r.get("status", "")).startswith("Atrasado")]
+    abertos = [r for r in val if not str(r.get("status", "")).startswith("Feito")]
+    tempos = sorted(float(r["dias_ate_aprovacao"]) for r in feitos if r.get("dias_ate_aprovacao") is not None)
+    med = tempos[len(tempos) // 2] if tempos else None
+    pct = prazo / len(feitos) * 100 if feitos else None
+    st_p = "ok" if pct is not None and pct >= 80 else "warn" if pct is not None and pct >= 50 else "bad"
+    F = (farol(st_p, "Aprovados em até 2 dias", f"{br(pct, 0) if pct is not None else '—'}%", f"{prazo} de {len(feitos)} pedidos já aprovados")
+         + farol("info" if med is not None and med <= 2 else "warn", "Tempo até a aprovação", f"{br(med) if med is not None else '—'} <small>dias</small>", "mediana, do pedido ao PDI aprovado")
+         + farol("bad" if atras else "ok", "Atrasados agora", f"{len(atras)} <small>de {len(abertos)} em aberto</small>", "mais de 2 dias sem PDI aprovado")
+         + farol("info", "Pedidos no total", ni(len(val)), f"{sum(1 for r in val if r.get('canal', '').startswith('Aluno'))} pelo aluno na Waid · {sum(1 for r in val if not r.get('canal', '').startswith('Aluno'))} pelo Cockpit e painel do PF · {len(P) - len(val)} cancelados fora"))
+    ordem = {"Atrasado · falta aprovar": 0, "Atrasado": 1, "Aguardando cliente": 2, "Falta aprovar": 3, "No prazo": 4, "Feito com atraso": 5, "Feito no prazo": 6, "Cancelado": 7}
+    L = sorted(P, key=lambda r: (ordem.get(r.get("status"), 9), str(r.get("pedido_em"))), reverse=False)
+    linhas = "".join(
+        f'<tr><td>{esc(r.get("quem_pediu"))}<div class="note" style="margin:0">{esc(r.get("tipo"))} · {"aluno na Waid" if str(r.get("canal", "")).startswith("Aluno") else "Cockpit / painel"}</div></td>'
+        f'<td>{esc(r.get("empresa"))}</td><td>{esc((r.get("csm") or "—").split(" ")[0])}</td><td class="n">{dt(r.get("pedido_em"))}</td>'
+        f'<td class="n">{dt(r.get("entregue_em"))}</td><td class="n">{dt(r.get("aprovado_em"))}</td>'
+        f'<td class="n">{dias(r.get("dias_ate_aprovacao") if r.get("aprovado_em") else r.get("dias_corridos"))}{"" if r.get("aprovado_em") or r.get("status") == "Cancelado" else " <span class=note>em aberto</span>"}</td>'
+        f'<td>{chip(PDI_ST.get(r.get("status"), "info"), esc(r.get("status")))}</td></tr>' for r in L)
+    return (f'<div class="sec"><h2>Pedidos de PDI</h2><span class="n">do pedido ao PDI aprovado · prazo combinado: 2 dias · pedidos pelo Cockpit, painel do PF e botão "Quero um PDI" da Waid</span></div>'
+            f'<div class="farois">{F}</div>'
+            f'<div class="box tbl list-scroll" style="margin-top:12px;max-height:520px;overflow:auto"><table><tr><th>Quem pediu</th><th>Empresa</th><th>CSM</th><th class="n">Pedido</th><th class="n">PDI gerado</th><th class="n">Aprovado</th><th class="n">Tempo</th><th>Status</th></tr>{linhas}</table>'
+            f'<p class="note">Entregue = PDI gerado no PAI (rascunho ou aprovado). Pedido de time conta a 1ª aprovação na empresa depois do pedido, ou o "feito" marcado pelo CS. Nomes e e-mails ficam fora daqui; o detalhe por pessoa está na aba Pedidos de PDI do Cockpit de CS.</p></div>')
 
 
 def _churn_html(CH, ch_avg):

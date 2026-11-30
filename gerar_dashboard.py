@@ -169,6 +169,19 @@ def _carregar_contas_fora():
     print(f"  contas fora da analise: {sorted(CONTAS_FORA_ANALISE)}")
 
 
+def _carregar_pdi_pedidos():
+    """Pedidos de PDI com entrega, aprovacao e SLA de 2 dias (view vw_pdi_pedidos_gerencial).
+    A view nao traz nome nem e-mail: este repositorio e publico."""
+    if not USE_SUPABASE:
+        return []
+    try:
+        df = _supabase_fetch("vw_pdi_pedidos_gerencial", select="canal,pedido_em,empresa,quem_pediu,tipo,csm,entregue_em,aprovado_em,dias_ate_aprovacao,dias_corridos,status")
+        return df.sort_values("pedido_em", ascending=False).to_dict("records") if len(df) else []
+    except Exception as e:
+        print("  aviso: pedidos de PDI indisponiveis:", e)
+        return []
+
+
 def _carregar_exclusoes_mau():
     """E-mails que nao contam como ativos (vw_mau_exclusoes, alimentada todo dia pela auditoria
     da base no Supabase): pessoas de contas com churn que seguem ativas na Waid, e-mails invalidos
@@ -1557,6 +1570,7 @@ def main():
     try:
         extras = paineis.calcular_extras(cp, usuarios, contas, TODAY, MES_ATUAL, ULTIMO_MES_FECHADO, contratos=contratos, base_fn=base_do_mes)
         rev_rows = paineis.reviews_com_acesso(reviews_detalhe, reviews_detalhe_vivo, usuarios, grupos_acesso_do_usuario)
+        extras["pdi_pedidos"] = _carregar_pdi_pedidos()
         pedacos = paineis.montar(master, extras, rev_rows)
     except Exception:
         # Nunca deixa o painel sem publicar: mostra o erro no lugar das abas e segue.
