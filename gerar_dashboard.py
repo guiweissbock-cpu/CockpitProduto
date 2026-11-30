@@ -176,7 +176,7 @@ def _carregar_pdi_pedidos():
         return []
     try:
         df = _supabase_fetch("vw_pdi_pedidos_gerencial", select="canal,pedido_em,empresa,quem_pediu,tipo,csm,entregue_em,aprovado_em,dias_ate_aprovacao,dias_corridos,status")
-        return df.sort_values("pedido_em", ascending=False).to_dict("records") if len(df) else []
+        return df.astype(object).where(df.notna(), None).sort_values("pedido_em", ascending=False).to_dict("records") if len(df) else []
     except Exception as e:
         print("  aviso: pedidos de PDI indisponiveis:", e)
         return []

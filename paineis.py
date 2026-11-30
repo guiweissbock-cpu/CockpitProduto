@@ -654,6 +654,7 @@ def _pdi_pedidos(P):
     """Pedidos de PDI: quem pediu, empresa, CSM, entrega, aprovacao, tempo e status (SLA de 2 dias). Pedido do Gui 30/11."""
     if not P:
         return ""
+    P = [{k: (None if isinstance(v, float) and np.isnan(v) else v) for k, v in r.items()} for r in P]
     def dt(v):
         return "—" if not v else f"{str(v)[8:10]}/{str(v)[5:7]}"
     def dias(v):
