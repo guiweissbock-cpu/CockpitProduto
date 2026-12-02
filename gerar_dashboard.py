@@ -123,7 +123,7 @@ SUPABASE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
 USE_SUPABASE = bool(SUPABASE_URL and SUPABASE_KEY)
 
 
-def _supabase_fetch(table, select="*", page_size=1000):
+def _supabase_fetch(table, select="*", page_size=1000, order=None):
     """Busca todas as linhas de uma tabela/view do Supabase via API REST
     (PostgREST), paginando automaticamente (o Supabase limita a resposta
     por chamada, entao precisamos ir avancando ate acabar)."""
@@ -132,6 +132,8 @@ def _supabase_fetch(table, select="*", page_size=1000):
     offset = 0
     while True:
         params = {"select": select, "limit": page_size, "offset": offset}
+        if order:  # 02/12/2026: sem ordem fixa, a paginacao por offset pode pular ou repetir linhas
+            params["order"] = order
         resp = requests.get(f"{SUPABASE_URL}/rest/v1/{table}", headers=headers, params=params, timeout=60)
         resp.raise_for_status()
         batch = resp.json()
@@ -645,8 +647,8 @@ def load_presenca_zoom(mapping, emails_validos):
 def load_consumo(mapping, aulas_ao_vivo, usuarios):
     if USE_SUPABASE:
         empty_cols = ["Email", "Conteúdo", "data"]
-        live = _supabase_fetch("consumo_aulas")
-        historico = _supabase_fetch("consumo_aulas_historico")
+        live = _supabase_fetch("consumo_aulas", order="id")
+        historico = _supabase_fetch("consumo_aulas_historico", order="id")
 
         if len(live):
             # so contam como consumo os registros que a Waid marcou com 100%
@@ -658,7 +660,7 @@ def load_consumo(mapping, aulas_ao_vivo, usuarios):
             live["Email"] = live["member_email"].astype(str).str.strip().str.lower()
             live["Conteúdo"] = live["content_title"].astype(str).str.strip()
             data_bruta = live["completed_at"].fillna(live["last_event_at"])
-            live["data"] = pd.to_datetime(data_bruta, utc=True, errors="coerce").dt.tz_convert(None)
+            live["data"] = pd.to_datetime(data_bruta, utc=True, errors="coerce").dt.tz_convert("America/Sao_Paulo").dt.tz_localize(None)
             live = live[empty_cols]
         else:
             live = pd.DataFrame(columns=empty_cols)
@@ -666,7 +668,7 @@ def load_consumo(mapping, aulas_ao_vivo, usuarios):
         if len(historico):
             historico["Email"] = historico["member_email"].astype(str).str.strip().str.lower()
             historico["Conteúdo"] = historico["content_title"].astype(str).str.strip()
-            historico["data"] = pd.to_datetime(historico["completed_at"], utc=True, errors="coerce").dt.tz_convert(None)
+            historico["data"] = pd.to_datetime(historico["completed_at"], utc=True, errors="coerce").dt.tz_convert("America/Sao_Paulo").dt.tz_localize(None)
             historico = historico[empty_cols]
         else:
             historico = pd.DataFrame(columns=empty_cols)
@@ -677,7 +679,7 @@ def load_consumo(mapping, aulas_ao_vivo, usuarios):
         licoes = pd.DataFrame(columns=empty_cols)
         try:
             mapa = _supabase_fetch("waid_licoes", select="lesson_id,pacote_content_id,pacote_content_uuid,pacote_title")
-            cl = _supabase_fetch("consumo_licoes", select="member_email,lesson_id,completed_at")
+            cl = _supabase_fetch("consumo_licoes", select="member_email,lesson_id,completed_at", order="member_email,lesson_id")
         except Exception as e:  # tabelas ainda nao criadas: segue como antes
             print(f"  (sem consumo por aula: {e})")
             mapa = pd.DataFrame()
@@ -694,11 +696,55 @@ def load_consumo(mapping, aulas_ao_vivo, usuarios):
                 licoes = pd.DataFrame({
                     "Email": cl["member_email"].astype(str).str.strip().str.lower(),
                     "Conteúdo": cl["pacote_title"].astype(str).str.strip(),
-                    "data": pd.to_datetime(cl["completed_at"], utc=True, errors="coerce").dt.tz_convert(None),
+                    "data": pd.to_datetime(cl["completed_at"], utc=True, errors="coerce").dt.tz_convert("America/Sao_Paulo").dt.tz_localize(None),
                 })
 
-        print(f"  (via Supabase: {len(live)} eventos em tempo real + {len(historico)} do historico + {len(licoes)} aulas de cursos com varias aulas)")
-        cp = pd.concat([historico, live, licoes], ignore_index=True)
+        # 02/12/2026: o MAU oficial passa a usar as mesmas fontes de vw_consumo_completo.
+        # (a) mini aulas: a partir de "desde", o curso so conta pela linha mini_aula (55% do tempo dos blocos);
+        # (b) relatorio da Waid (consumo_waid_progresso, ja_tinha = false): conclusoes que o webhook perdeu
+        #     e as recuperadas a mao (ex.: WAID-9017);
+        # (c) repeticoes: rever e concluir de novo em outro mes.
+        extra = []
+        try:
+            mini = _supabase_fetch("cursos_mini_aula", select="content_id,content_uuid,desde")
+        except Exception as e:
+            print(f"  (sem cursos_mini_aula: {e})")
+            mini = pd.DataFrame()
+        desde_mini = {}
+        if len(mini):
+            for _, m in mini.iterrows():
+                d = pd.Timestamp(m["desde"])
+                desde_mini[str(m["content_id"])] = d
+                if m.get("content_uuid"):
+                    desde_mini[str(m["content_uuid"])] = d
+            if len(live):
+                ids_live = live_raw_ids.reindex(live.index)
+                lim = ids_live.map(desde_mini)
+                live = live[~(lim.notna() & (live["data"] >= lim))]
+        try:
+            wp = _supabase_fetch("consumo_waid_progresso", select="member_email,lesson_title,course_title,course_id,concluido_em,ja_tinha", order="member_email,lesson_id")
+            if len(wp):
+                wp = wp[~wp["ja_tinha"].fillna(False).astype(bool)]
+                wp["data"] = pd.to_datetime(wp["concluido_em"], utc=True, errors="coerce").dt.tz_convert("America/Sao_Paulo").dt.tz_localize(None)
+                lim = wp["course_id"].astype(str).map(desde_mini)
+                wp = wp[~(lim.notna() & (wp["data"] >= lim))]
+                tit = np.where(wp["lesson_title"].fillna("").str.strip().str.lower() == wp["course_title"].fillna("").str.strip().str.lower(), wp["course_title"], wp["lesson_title"])
+                extra.append(pd.DataFrame({"Email": wp["member_email"].astype(str).str.strip().str.lower(), "Conteúdo": pd.Series(tit, index=wp.index).astype(str).str.strip(), "data": wp["data"]}))
+            rp = _supabase_fetch("consumo_repeticoes", select="member_email,content_title,content_id,completed_at", order="member_email,content_id,mes")
+            if len(rp):
+                rp["data"] = pd.to_datetime(rp["completed_at"], utc=True, errors="coerce").dt.tz_convert("America/Sao_Paulo").dt.tz_localize(None)
+                lim = rp["content_id"].astype(str).map(desde_mini)
+                rp = rp[~(lim.notna() & (rp["data"] >= lim))]
+                extra.append(pd.DataFrame({"Email": rp["member_email"].astype(str).str.strip().str.lower(), "Conteúdo": rp["content_title"].astype(str).str.strip(), "data": rp["data"]}))
+            if len(mini):
+                ma = _supabase_fetch("vw_consumo_completo?origem=eq.mini_aula", select="member_email,content_title,completed_at", order="member_email,content_id")
+                if len(ma):
+                    ma["data"] = pd.to_datetime(ma["completed_at"], utc=True, errors="coerce").dt.tz_convert("America/Sao_Paulo").dt.tz_localize(None)
+                    extra.append(pd.DataFrame({"Email": ma["member_email"].astype(str).str.strip().str.lower(), "Conteúdo": ma["content_title"].astype(str).str.strip(), "data": ma["data"]}))
+        except Exception as e:
+            print(f"  (sem relatorio da Waid / repeticoes: {e})")
+        print(f"  (via Supabase: {len(live)} eventos em tempo real + {len(historico)} do historico + {len(licoes)} aulas de cursos com varias aulas + {sum(len(x) for x in extra)} do relatorio da Waid e repeticoes)")
+        cp = pd.concat([historico, live, licoes] + extra, ignore_index=True)
         cp = cp.dropna(subset=["data"])
     else:
         cp = pd.read_excel(DATA / "classes_progress.xlsx")
