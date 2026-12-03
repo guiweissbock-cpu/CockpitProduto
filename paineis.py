@@ -646,47 +646,137 @@ def _evol25(S):
             f'<p class="note">Só meses fechados. Contas que deram churn no caminho não entram, por isso os meses antigos têm menos contas.</p></div></div>')
 
 
-PDI_ST = {"Feito no prazo": "ok", "Feito com atraso": "warn", "Falta aprovar": "info", "No prazo": "info",
-          "Atrasado · falta aprovar": "bad", "Atrasado": "bad", "Aguardando cliente": "warn", "Cancelado": "info"}
+PDIV_CSS = """<style>
+.pdiv .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:12px}
+.pdiv .k{background:var(--panel);border-radius:var(--radius);box-shadow:0 1px 2px rgba(11,30,61,.05),0 2px 8px rgba(11,30,61,.05);padding:16px 18px}
+.pdiv .k .l{font-size:12.5px;color:var(--ink-2);font-weight:500}.pdiv .k .v{font-size:30px;font-weight:700;letter-spacing:-.02em;margin:4px 0 2px;font-variant-numeric:tabular-nums}
+.pdiv .k .v small{font-size:14px;color:var(--muted);font-weight:500}.pdiv .k .d{font-size:12.5px;color:var(--muted)}.pdiv .k.bad .v{color:var(--bad)}
+.pdiv .grid2{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(0,1fr);gap:12px;margin-bottom:12px}
+.pdiv .bx{background:var(--panel);border-radius:var(--radius);box-shadow:0 1px 2px rgba(11,30,61,.05),0 2px 8px rgba(11,30,61,.05);padding:18px 20px;min-width:0}
+.pdiv .bh{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:12px;flex-wrap:wrap}.pdiv h3{font-size:15px;margin:0}
+.pdiv .sb{color:var(--muted);font-size:13px;font-weight:400}
+.pdiv table{width:100%;border-collapse:collapse}.pdiv th{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);font-weight:600;text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.pdiv td{padding:10px;border-bottom:1px solid var(--line);vertical-align:middle}.pdiv tr:last-child td{border-bottom:0}
+.pdiv .n{text-align:right;font-variant-numeric:tabular-nums}
+.pdiv .csm tr.r{cursor:pointer}.pdiv .csm tr.r:hover td{background:var(--panel-2)}.pdiv .csm tr.sel td{background:var(--blue-soft)}
+.pdiv .bar{display:flex;height:10px;border-radius:999px;overflow:hidden;background:var(--panel-2);min-width:60px;flex:1}
+.pdiv .bar i{display:block;height:100%}.pdiv .bar i+i{border-left:2px solid #fff}
+.pdiv .fila{display:flex;align-items:center;gap:10px}.pdiv .fila b{min-width:22px;text-align:right;font-variant-numeric:tabular-nums}
+.pdiv .c-bad{background:var(--bad)}.pdiv .c-ok{background:var(--blue)}.pdiv .c-warn{background:#E0A43A}
+.pdiv .pill{display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+.pdiv .p-bad{background:var(--bad-bg);color:var(--bad)}.pdiv .p-ok{background:var(--ok-bg);color:var(--ok)}.pdiv .p-warn{background:var(--warn-bg);color:var(--warn)}.pdiv .p-mut{background:var(--panel-2);color:var(--ink-2)}.pdiv .p-blue{background:var(--blue-soft);color:var(--blue)}
+.pdiv .leg{display:flex;gap:14px;font-size:12px;color:var(--ink-2);flex-wrap:wrap}.pdiv .leg span{display:inline-flex;align-items:center;gap:6px}.pdiv .leg i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.pdiv .tabs{display:flex;gap:6px;flex-wrap:wrap}.pdiv .tabs button{font:inherit;font-size:13px;border:0;background:var(--panel-2);color:var(--ink-2);padding:6px 12px;border-radius:999px;cursor:pointer;font-weight:500}
+.pdiv .tabs button.on{background:var(--ink);color:#fff}.pdiv .tabs button b{font-weight:700;margin-left:4px}
+.pdiv .idade{display:flex;align-items:center;gap:8px;justify-content:flex-end}.pdiv .idade .t{position:relative;width:90px;height:6px;background:var(--panel-2);border-radius:999px}
+.pdiv .idade .t i{position:absolute;left:0;top:0;height:100%;border-radius:999px}.pdiv .idade .t s{position:absolute;top:-3px;width:2px;height:12px;background:var(--ink-2);opacity:.5}
+.pdiv .nm small,.pdiv .small{display:block;color:var(--muted);font-size:12px}
+.pdiv .tblw{overflow-x:auto}.pdiv .lst{max-height:560px;overflow:auto}
+.pdiv .filtro{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.pdiv .limpar{font:inherit;font-size:12.5px;border:0;background:none;color:var(--blue);cursor:pointer;padding:0}
+@media(max-width:900px){.pdiv .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.pdiv .grid2{grid-template-columns:minmax(0,1fr)}}
+</style>"""
+
+PDIV_JS = r"""<script>
+(function(){
+const D=__PDIV__.map(r=>({dia:r[0],emp:r[1]||'—',quem:r[2]||'—',tipo:r[3]||'',csm:r[4]||'Sem CSM',aluno:r[5],apr:r[6],d:r[7]==null?0:r[7],st:r[8]||''}));
+const SLA=2,$=id=>document.getElementById(id);
+const atr=r=>r.st.startsWith('Atrasado'),feito=r=>r.st.startsWith('Feito'),canc=r=>r.st==='Cancelado',agu=r=>r.st==='Aguardando cliente';
+const aberto=r=>!feito(r)&&!canc(r),noprazo=r=>aberto(r)&&!atr(r)&&!agu(r);
+const br=(v,c=1)=>Number(v).toLocaleString('pt-BR',{minimumFractionDigits:c,maximumFractionDigits:c});
+const dm=s=>s.slice(8,10)+'/'+s.slice(5,7);
+const med=a=>{if(!a.length)return null;const s=a.slice().sort((x,y)=>x-y),m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2;};
+const S={tab:'atr',csm:''};
+function kpis(){const A=D.filter(aberto),at=A.filter(atr),F=D.filter(feito),fp=F.filter(r=>r.st==='Feito no prazo'),old=at.length?Math.max(...at.map(r=>r.d)):0,m=med(F.map(r=>r.d));
+ const k=(l,v,d,c='')=>'<div class="k '+c+'"><div class="l">'+l+'</div><div class="v">'+v+'</div><div class="d">'+d+'</div></div>';
+ $('pdvK').innerHTML=k('Na fila agora',A.length,at.length+' atrasados · '+A.filter(noprazo).length+' no prazo · '+A.filter(agu).length+' aguardando cliente')+
+  k('Atrasados',at.length+' <small>de '+A.length+'</small>',at.length?'o mais antigo está há '+br(old)+' dias sem PDI aprovado':'nenhum pedido fora do prazo',at.length?'bad':'')+
+  k('Aprovados no prazo',F.length?Math.round(fp.length/F.length*100)+'%':'—',fp.length+' de '+F.length+' PDIs aprovados saíram em até 2 dias')+
+  k('Tempo até a aprovação',(m==null?'—':br(m))+' <small>dias</small>','mediana dos PDIs aprovados');}
+function csm(){const C=[...new Set(D.filter(r=>!canc(r)).map(r=>r.csm))];
+ const R=C.map(c=>{const L=D.filter(r=>r.csm===c),A=L.filter(aberto),at=A.filter(atr),F=L.filter(feito),fp=F.filter(r=>r.st==='Feito no prazo');
+  return {c,A,at,np:A.filter(noprazo),ag:A.filter(agu),F,fp,old:at.length?Math.max(...at.map(r=>r.d)):0,med:med(F.map(r=>r.d))};}).sort((a,b)=>b.at.length-a.at.length||b.old-a.old||b.A.length-a.A.length);
+ const mx=Math.max(...R.map(r=>r.A.length),1),sb=t=>'<span class="sb">'+t+'</span>';
+ const sit=r=>r.at.length>=3||r.old>5?'<span class="pill p-bad">Gargalo</span>':r.at.length?'<span class="pill p-warn">Atenção</span>':'<span class="pill p-ok">Em dia</span>';
+ $('pdvC').innerHTML='<tr><th>CSM</th><th>Fila em aberto</th><th class="n">Atrasados</th><th class="n">Mais antigo</th><th class="n">Aprovados no prazo</th><th class="n">Mediana</th><th>Situação</th></tr>'+
+  R.map(r=>'<tr class="r'+(S.csm===r.c?' sel':'')+'" data-c="'+r.c.replace(/"/g,'')+'"><td><b>'+r.c+'</b></td>'+
+   '<td><div class="fila"><b>'+r.A.length+'</b><div class="bar"><i class="c-bad" style="width:'+(r.at.length/mx*100)+'%"></i><i class="c-ok" style="width:'+(r.np.length/mx*100)+'%"></i><i class="c-warn" style="width:'+(r.ag.length/mx*100)+'%"></i></div></div></td>'+
+   '<td class="n">'+(r.at.length?'<b style="color:var(--bad)">'+r.at.length+'</b>':sb('0'))+'</td><td class="n">'+(r.old?br(r.old)+' d':sb('—'))+'</td>'+
+   '<td class="n">'+(r.F.length?r.fp.length+' de '+r.F.length+'<span class="small">'+Math.round(r.fp.length/r.F.length*100)+'%</span>':sb('—'))+'</td>'+
+   '<td class="n">'+(r.med==null?sb('—'):br(r.med)+' d')+'</td><td>'+sit(r)+'</td></tr>').join('');
+ document.querySelectorAll('#pdvC tr.r').forEach(tr=>tr.onclick=()=>{S.csm=S.csm===tr.dataset.c?'':tr.dataset.c;render();});}
+function semanas(){const seg=s=>{const d=new Date(s+'T12:00:00');d.setDate(d.getDate()-((d.getDay()+6)%7));return d.toISOString().slice(0,10);};
+ const W={},g=k=>W[k]=W[k]||{e:0,a:0};D.filter(r=>!canc(r)).forEach(r=>{g(seg(r.dia)).e++;if(r.apr)g(seg(r.apr)).a++;});
+ const K=Object.keys(W).sort().slice(-6);if(!K.length){$('pdvS').innerHTML='';return;}
+ const mx=Math.max(...K.map(k=>Math.max(W[k].e,W[k].a)),1),wd=340,h=170,bw=(wd-20)/K.length,b=bw*.32;
+ let s='<svg viewBox="0 0 '+wd+' '+(h+24)+'" width="100%" role="img" aria-label="Pedidos e aprovações por semana">';
+ K.forEach((k,i)=>{const x=10+i*bw+bw*.16,e=W[k].e/mx*(h-20),a=W[k].a/mx*(h-20);
+  s+='<rect x="'+x+'" y="'+(h-e)+'" width="'+b+'" height="'+e+'" rx="3" fill="#B9C6DB"><title>'+W[k].e+' pedidos</title></rect><rect x="'+(x+b+2)+'" y="'+(h-a)+'" width="'+b+'" height="'+a+'" rx="3" fill="#1E5EFF"><title>'+W[k].a+' aprovados</title></rect>'+
+   '<text x="'+(x+b/2)+'" y="'+(h-e-4)+'" font-size="10.5" text-anchor="middle" fill="#3D5373">'+W[k].e+'</text><text x="'+(x+b*1.5+2)+'" y="'+(h-a-4)+'" font-size="10.5" text-anchor="middle" fill="#3D5373">'+W[k].a+'</text>'+
+   '<text x="'+(10+i*bw+bw/2)+'" y="'+(h+16)+'" font-size="10.5" text-anchor="middle" fill="#6B7F9E">'+dm(k)+'</text>';});
+ $('pdvS').innerHTML=s+'<line x1="0" x2="'+wd+'" y1="'+h+'" y2="'+h+'" stroke="rgba(11,30,61,.15)"/></svg>';
+ const u=K.slice(-2).reduce((t,k)=>({e:t.e+W[k].e,a:t.a+W[k].a}),{e:0,a:0});
+ $('pdvSN').textContent='Últimas 2 semanas: entraram '+u.e+' pedidos e saíram '+u.a+' PDIs aprovados. Semana começa na segunda.';}
+function lista(){const base=D.filter(r=>!S.csm||r.csm===S.csm);
+ const T=[['atr','Atrasados',atr],['np','No prazo',noprazo],['agu','Aguardando cliente',agu],['feito','Aprovados',feito],['canc','Cancelados',canc]];
+ $('pdvT').innerHTML=T.map(t=>'<button type="button" data-t="'+t[0]+'" class="'+(S.tab===t[0]?'on':'')+'">'+t[1]+'<b>'+base.filter(t[2]).length+'</b></button>').join('');
+ document.querySelectorAll('#pdvT button').forEach(b=>b.onclick=()=>{S.tab=b.dataset.t;render();});
+ $('pdvQ').innerHTML=S.csm?'Mostrando só <b style="color:var(--ink)">'+S.csm+'</b> · <button class="limpar" type="button" id="pdvLp">ver todos os CSMs</button>':'Todos os CSMs';
+ if($('pdvLp'))$('pdvLp').onclick=()=>{S.csm='';render();};
+ const L=base.filter(T.find(t=>t[0]===S.tab)[2]).sort((a,b)=>S.tab==='feito'?String(b.apr).localeCompare(String(a.apr)):b.d-a.d);
+ const cor=r=>atr(r)||r.st==='Feito com atraso'?'var(--bad)':agu(r)?'#E0A43A':'var(--blue)';
+ const pill=r=>atr(r)||r.st==='Feito com atraso'?'p-bad':agu(r)?'p-warn':r.st==='Feito no prazo'?'p-ok':canc(r)?'p-mut':'p-blue';
+ const mxd=Math.max(6,...L.map(r=>r.d));
+ $('pdvL').innerHTML='<tr><th>Empresa</th><th>Quem pediu</th><th>CSM</th><th class="n">Pedido</th><th class="n">'+(S.tab==='feito'?'Até aprovar':'Esperando há')+'</th><th>Status</th></tr>'+
+  (L.length?L.map(r=>'<tr><td class="nm"><b>'+r.emp+'</b><small>'+(r.aluno?'botão "Quero um PDI" na Waid':'Cockpit / painel do PF')+'</small></td><td>'+r.quem+'<span class="small">'+r.tipo+'</span></td><td>'+r.csm+'</td><td class="n">'+dm(r.dia)+'</td>'+
+   '<td class="n"><div class="idade"><span>'+br(r.d)+' d'+(r.apr?'<span class="small">em '+dm(r.apr)+'</span>':'')+'</span><div class="t"><i style="width:'+Math.min(100,r.d/mxd*100)+'%;background:'+cor(r)+'"></i><s style="left:'+(SLA/mxd*100)+'%"></s></div></div></td>'+
+   '<td><span class="pill '+pill(r)+'">'+r.st+'</span></td></tr>').join(''):'<tr><td colspan="6" class="sb">Nenhum pedido aqui.</td></tr>');}
+function render(){kpis();csm();semanas();lista();}
+render();
+})();
+</script>"""
 
 
 def _pdi_pedidos(P):
-    """Pedidos de PDI: quem pediu, empresa, CSM, entrega, aprovacao, tempo e status (SLA de 2 dias). Pedido do Gui 30/11."""
+    """Pedidos de PDI por CSM (fila, atrasados, prazo), entrada x aprovacao por semana e lista em abas. SLA de 2 dias corridos.
+    Pedido do Gui 30/11; visao por CSM 03/12. So empresa, CSM e tipo de quem pediu: este repositorio e publico."""
     if not P:
         return ""
-    P = [{k: (None if isinstance(v, float) and np.isnan(v) else v) for k, v in r.items()} for r in P]
-    def dt(v):
-        return "—" if not v else f"{str(v)[8:10]}/{str(v)[5:7]}"
-    def dias(v):
+    def dia(v):
+        if v is None or (isinstance(v, float) and np.isnan(v)) or v == "":
+            return None
+        t = pd.to_datetime(v, utc=True, errors="coerce", format="ISO8601")
+        return None if pd.isna(t) else t.tz_convert("America/Sao_Paulo").strftime("%Y-%m-%d")
+    def num(v):
         try:
-            return "—" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{br(float(v))} d"
+            f = float(v)
+            return None if np.isnan(f) else round(f, 1)
         except (TypeError, ValueError):
-            return "—"
-    val = [r for r in P if r.get("status") != "Cancelado"]
-    feitos = [r for r in val if str(r.get("status", "")).startswith("Feito")]
-    prazo = sum(1 for r in feitos if r["status"] == "Feito no prazo")
-    atras = [r for r in val if str(r.get("status", "")).startswith("Atrasado")]
-    abertos = [r for r in val if not str(r.get("status", "")).startswith("Feito")]
-    tempos = sorted(float(r["dias_ate_aprovacao"]) for r in feitos if r.get("dias_ate_aprovacao") is not None)
-    med = tempos[len(tempos) // 2] if tempos else None
-    pct = prazo / len(feitos) * 100 if feitos else None
-    st_p = "ok" if pct is not None and pct >= 80 else "warn" if pct is not None and pct >= 50 else "bad"
-    F = (farol(st_p, "Aprovados em até 2 dias", f"{br(pct, 0) if pct is not None else '—'}%", f"{prazo} de {len(feitos)} pedidos já aprovados")
-         + farol("info" if med is not None and med <= 2 else "warn", "Tempo até a aprovação", f"{br(med) if med is not None else '—'} <small>dias</small>", "mediana, do pedido ao PDI aprovado")
-         + farol("bad" if atras else "ok", "Atrasados agora", f"{len(atras)} <small>de {len(abertos)} em aberto</small>", "mais de 2 dias sem PDI aprovado")
-         + farol("info", "Pedidos no total", ni(len(val)), f"{sum(1 for r in val if r.get('canal', '').startswith('Aluno'))} pelo aluno na Waid · {sum(1 for r in val if not r.get('canal', '').startswith('Aluno'))} pelo Cockpit e painel do PF · {len(P) - len(val)} cancelados fora"))
-    ordem = {"Atrasado · falta aprovar": 0, "Atrasado": 1, "Aguardando cliente": 2, "Falta aprovar": 3, "No prazo": 4, "Feito com atraso": 5, "Feito no prazo": 6, "Cancelado": 7}
-    L = sorted(P, key=lambda r: (ordem.get(r.get("status"), 9), str(r.get("pedido_em"))), reverse=False)
-    linhas = "".join(
-        f'<tr><td>{esc(r.get("quem_pediu"))}<div class="note" style="margin:0">{esc(r.get("tipo"))} · {"aluno na Waid" if str(r.get("canal", "")).startswith("Aluno") else "Cockpit / painel"}</div></td>'
-        f'<td>{esc(r.get("empresa"))}</td><td>{esc((r.get("csm") or "—").split(" ")[0])}</td><td class="n">{dt(r.get("pedido_em"))}</td>'
-        f'<td class="n">{dt(r.get("entregue_em"))}</td><td class="n">{dt(r.get("aprovado_em"))}</td>'
-        f'<td class="n">{dias(r.get("dias_ate_aprovacao") if r.get("aprovado_em") else r.get("dias_corridos"))}{"" if r.get("aprovado_em") or r.get("status") == "Cancelado" else " <span class=note>em aberto</span>"}</td>'
-        f'<td>{chip(PDI_ST.get(r.get("status"), "info"), esc(r.get("status")))}</td></tr>' for r in L)
-    return (f'<div class="sec"><h2>Pedidos de PDI</h2><span class="n">do pedido ao PDI aprovado · prazo combinado: 2 dias · pedidos pelo Cockpit, painel do PF e botão "Quero um PDI" da Waid</span></div>'
-            f'<div class="farois">{F}</div>'
-            f'<div class="box tbl list-scroll" style="margin-top:12px;max-height:520px;overflow:auto"><table><tr><th>Quem pediu</th><th>Empresa</th><th>CSM</th><th class="n">Pedido</th><th class="n">PDI gerado</th><th class="n">Aprovado</th><th class="n">Tempo</th><th>Status</th></tr>{linhas}</table>'
-            f'<p class="note">Entregue = PDI gerado no PAI (rascunho ou aprovado). Pedido de time conta a 1ª aprovação na empresa depois do pedido, ou o "feito" marcado pelo CS. Nomes e e-mails ficam fora daqui; o detalhe por pessoa está na aba Pedidos de PDI do Cockpit de CS.</p></div>')
+            return None
+    dados = []
+    for r in P:
+        d0 = dia(r.get("pedido_em"))
+        if not d0:
+            continue
+        quem = str(r.get("quem_pediu") or "—").replace("Admin_pipelovers", "Time PipeLovers")
+        apr = dia(r.get("aprovado_em"))
+        dados.append([d0, r.get("empresa") or "—", quem, r.get("tipo") or "", (r.get("csm") or "").split(" ")[0],
+                      str(r.get("canal") or "").startswith("Aluno"), apr,
+                      num(r.get("dias_ate_aprovacao") if apr else r.get("dias_corridos")), r.get("status") or ""])
+    dados.sort(key=lambda x: x[0])
+    js = PDIV_JS.replace("__PDIV__", json.dumps(dados, ensure_ascii=False).replace("</", "<\\/"))
+    return (PDIV_CSS +
+            '<div class="sec"><h2>Pedidos de PDI</h2><span class="n">prazo combinado: PDI aprovado em até 2 dias (corridos) do pedido · pedidos pelo Cockpit, painel do PF e botão "Quero um PDI" da Waid</span></div>'
+            '<div class="pdiv"><div class="kpis" id="pdvK"></div><div class="grid2">'
+            '<div class="bx"><div class="bh"><h3>Por CSM <span class="sb">· clique para ver a lista da pessoa</span></h3>'
+            '<div class="leg"><span><i class="c-bad"></i>Atrasado</span><span><i class="c-ok"></i>No prazo</span><span><i class="c-warn"></i>Aguardando cliente</span></div></div>'
+            '<div class="tblw"><table class="csm" id="pdvC"></table></div>'
+            '<p class="note">Fila = pedidos sem PDI aprovado. Aprovados no prazo = PDI aprovado em até 2 dias. Gargalo = 3 ou mais atrasados, ou algum esperando há mais de 5 dias. Cancelados ficam fora.</p></div>'
+            '<div class="bx"><div class="bh"><h3>Entrada x aprovação</h3><span class="sb">por semana</span></div><div id="pdvS"></div>'
+            '<div class="leg" style="margin-top:8px"><span><i style="background:#B9C6DB"></i>Pedidos que entraram</span><span><i class="c-ok"></i>PDIs aprovados</span></div><p class="note" id="pdvSN"></p></div></div>'
+            '<div class="bx"><div class="filtro"><div class="tabs" id="pdvT"></div><div id="pdvQ" class="sb"></div></div><div class="tblw lst"><table id="pdvL"></table></div>'
+            '<p class="note">Pedido de time conta a 1ª aprovação na empresa depois do pedido, ou o "feito" marcado pelo CS. Nomes e e-mails ficam fora daqui; o detalhe por pessoa está na aba Pedidos de PDI do Cockpit de CS.</p></div></div>'
+            + js)
 
 
 def _churn_html(CH, ch_avg):
