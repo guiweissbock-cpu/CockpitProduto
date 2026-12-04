@@ -10,14 +10,19 @@ on:
       - "metas_mau.csv"
       - "metas_mau_grupo.csv"
   schedule:
-    # roda duas vezes por dia: ~05h07 e ~08h07 (horário de Brasília = 08:07 e 11:07 UTC)
-    # minuto fora do "cheio" (07) pra evitar a fila de congestionamento do GitHub Actions no início da hora
-    - cron: "7 8 * * *"
-    - cron: "7 11 * * *"
+    # de 3 em 3 horas (04/12/2026): o agendador gratuito do GitHub atrasa horas ou pula execuções,
+    # então mais horários reduzem o buraco. Minuto 17 fora do "cheio" para fugir da fila do início da hora.
+    # 17 UTC de 3 em 3 h = 0h17, 3h17, 6h17, 9h17, 12h17, 15h17, 18h17 e 21h17 em Brasília
+    - cron: "17 */3 * * *"
   workflow_dispatch: {}
 
 permissions:
   contents: write
+
+# uma execução por vez: evita duas rodadas gravando o dashboard ao mesmo tempo
+concurrency:
+  group: atualizar-dashboard
+  cancel-in-progress: false
 
 jobs:
   build:
