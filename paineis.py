@@ -536,7 +536,7 @@ def montar(d, ex, rev_rows):
     ph["FAROIS"] = farois
     ph["CHURN"] = _churn_html(CH, ch_avg)
     ph["EVOL25"] = _evol25(ex.get("mau25_serie", []))
-    ph["PDIPED"] = _pdi_pedidos(ex.get("pdi_pedidos", []))
+    ph["PDIPED"] = _pdi_pedidos(ex.get("pdi_pedidos", [])) + _pdi_base(ex.get("pdi_base", []), ex.get("pdi_pedidos", []))
     ct, us = d["contas"], d["usuarios"]
     card = lambda lab, val, sub, cls="": f'<div class="card"><div class="kpi-label">{lab}</div><div class="kpi-value {cls}">{val}</div><div class="kpi-sub">{sub}</div></div>'
     ph["BASE"] = (card("Contas ativas hoje", ni(ct["ativas"]), f"{br(ct['ativas'] / ct['total'] * 100)}% de {ni(ct['total'])} contas", "green")
@@ -777,6 +777,87 @@ def _pdi_pedidos(P):
             '<div class="bx"><div class="filtro"><div class="tabs" id="pdvT"></div><div id="pdvQ" class="sb"></div></div><div class="tblw lst"><table id="pdvL"></table></div>'
             '<p class="note">Pedido de time conta a 1ª aprovação na empresa depois do pedido, ou o "feito" marcado pelo CS. Nomes e e-mails ficam fora daqui; o detalhe por pessoa está na aba Pedidos de PDI do Cockpit de CS.</p></div></div>'
             + js)
+
+
+def _pdi_base(B, P, semanas=6):
+    """Linha de base da automacao do PDI (Gui, 08/12): pedidos do botao da Waid que viram rascunho em ate 1 dia,
+    PDI individual aprovado sem mudar o conteudo, descartes e tempo ate aprovar, por semana.
+    A linha de status da propria aprovacao nao conta como mudanca. So agregados: este repositorio e publico."""
+    if not B and not P:
+        return ""
+    tz = "America/Sao_Paulo"
+    def ts(v):
+        if v is None or (isinstance(v, float) and np.isnan(v)) or v == "":
+            return None
+        t = pd.to_datetime(v, utc=True, errors="coerce", format="ISO8601")
+        return None if pd.isna(t) else t.tz_convert(tz)
+    def seg(t):
+        d = t.normalize() - pd.Timedelta(days=t.weekday())
+        return d.strftime("%Y-%m-%d")
+    hoje = pd.Timestamp.now(tz=tz)
+    ini = (hoje.normalize() - pd.Timedelta(days=hoje.weekday() + 7 * (semanas - 1)))
+    W = {(ini + pd.Timedelta(days=7 * i)).strftime("%Y-%m-%d"): dict(ped=0, r1=0, rasc=0, ind=0, apr=0, semmud=0, desc=0, horas=[]) for i in range(semanas)}
+    for r in P or []:
+        if not str(r.get("canal") or "").startswith("Aluno") or r.get("status") == "Cancelado":
+            continue
+        t0 = ts(r.get("pedido_em"))
+        if t0 is None or seg(t0) not in W:
+            continue
+        w = W[seg(t0)]; w["ped"] += 1
+        te = ts(r.get("entregue_em"))
+        if te is not None:
+            w["rasc"] += 1
+            if te - t0 <= pd.Timedelta(days=1):
+                w["r1"] += 1
+    for r in B or []:
+        if r.get("tipo") != "individual":
+            continue
+        t0 = ts(r.get("criado_em"))
+        if t0 is None or seg(t0) not in W:
+            continue
+        w = W[seg(t0)]; w["ind"] += 1
+        if r.get("status") == "approved":
+            w["apr"] += 1
+            if r.get("aprovado_sem_mudar_conteudo") is True:
+                w["semmud"] += 1
+            h = r.get("horas_ate_aprovar")
+            if h is not None and not (isinstance(h, float) and np.isnan(h)):
+                w["horas"].append(float(h))
+        elif r.get("status") == "discarded":
+            w["desc"] += 1
+    tot = {k: sum(w[k] for w in W.values()) for k in ("ped", "r1", "rasc", "ind", "apr", "semmud", "desc")}
+    horas = [h for w in W.values() for h in w["horas"]]
+    pc = lambda a, b: None if not b else round(100 * a / b)
+    fmt = lambda v: "—" if v is None else f"{v}%"
+    def med(L):
+        if not L:
+            return "—"
+        m = float(np.median(L))
+        return f"{br(m, 1)} h" if m < 48 else f"{br(m / 24, 1)} dias"
+    def farol(v, meta, inv=False):
+        if v is None:
+            return ""
+        ok = v <= meta if inv else v >= meta
+        return " ok" if ok else " bad"
+    p_r1, p_sm, p_ds = pc(tot["r1"], tot["ped"]), pc(tot["semmud"], tot["apr"]), pc(tot["desc"], tot["ind"])
+    k = lambda cls, lab, val, sub: f'<div class="k{cls}"><div class="l">{lab}</div><div class="v">{val}</div><div class="d">{sub}</div></div>'
+    kp = (k(farol(p_r1, 90), "Pedido do botão com rascunho em até 1 dia", fmt(p_r1), f'{tot["r1"]} de {tot["ped"]} pedidos · meta 90%')
+          + k(farol(p_sm, 80), "PDI individual aprovado sem mudar o conteúdo", fmt(p_sm), f'{tot["semmud"]} de {tot["apr"]} aprovados · meta 80%')
+          + k(farol(p_ds, 10, inv=True), "PDI individual descartado", fmt(p_ds), f'{tot["desc"]} de {tot["ind"]} gerados · meta abaixo de 10%')
+          + k("", "Mediana até aprovar (individual)", med(horas), "da geração à aprovação"))
+    lin = "".join(
+        f'<tr><td>{pd.Timestamp(s).strftime("%d/%m")}</td><td class="n">{w["ped"]}</td><td class="n">{w["r1"]}</td><td class="n">{w["ind"]}</td>'
+        f'<td class="n">{w["apr"]}</td><td class="n">{fmt(pc(w["semmud"], w["apr"]))}</td><td class="n">{w["desc"]}</td><td class="n">{med(w["horas"])}</td></tr>'
+        for s, w in W.items())
+    return ('<style>.pdiv .k.ok .v{color:var(--ok)}</style>'
+            '<div class="sec"><h2>Base da automação do PDI</h2><span class="n">últimas ' + str(semanas) + ' semanas · linha de base antes do rascunho automático · metas do piloto</span></div>'
+            '<div class="pdiv"><div class="kpis">' + kp + '</div>'
+            '<div class="bx"><div class="tblw"><table><thead><tr><th>Semana de</th><th class="n">Pedidos do botão</th><th class="n">Rascunho em 1 dia</th>'
+            '<th class="n">PDIs individuais gerados</th><th class="n">Aprovados</th><th class="n">Sem mudar conteúdo</th><th class="n">Descartados</th><th class="n">Mediana até aprovar</th></tr></thead>'
+            '<tbody>' + lin + '</tbody></table></div>'
+            '<p class="note">Pedido do botão = "Quero um PDI" da Waid, sem cancelados; rascunho = 1º PDI criado depois do pedido. '
+            '"Sem mudar conteúdo" = aprovado sem troca, inclusão ou remoção de aula, edição de texto ou ajuste pela IA antes da aprovação '
+            '(o registro da própria aprovação e a correção de nome ou cargo não contam). Semana pela data do pedido ou da geração do PDI. Fonte: vw_pdi_base_automacao.</p></div></div>')
 
 
 def _churn_html(CH, ch_avg):

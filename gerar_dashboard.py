@@ -184,6 +184,18 @@ def _carregar_pdi_pedidos():
         return []
 
 
+def _carregar_pdi_base():
+    """Um PDI por linha (vw_pdi_base_automacao), sem nome nem e-mail: base para medir a automacao do PDI (08/12)."""
+    if not USE_SUPABASE:
+        return []
+    try:
+        df = _supabase_fetch("vw_pdi_base_automacao", select="tipo,origem,status,criado_em,aprovado_em,horas_ate_aprovar,aprovado_sem_mudar_conteudo,aprovado_sem_mudanca")
+        return df.astype(object).where(df.notna(), None).to_dict("records") if len(df) else []
+    except Exception as e:
+        print("  aviso: base da automacao do PDI indisponivel:", e)
+        return []
+
+
 def _carregar_exclusoes_mau():
     """E-mails que nao contam como ativos (vw_mau_exclusoes, alimentada todo dia pela auditoria
     da base no Supabase): pessoas de contas com churn que seguem ativas na Waid, e-mails invalidos
@@ -1617,6 +1629,7 @@ def main():
         extras = paineis.calcular_extras(cp, usuarios, contas, TODAY, MES_ATUAL, ULTIMO_MES_FECHADO, contratos=contratos, base_fn=base_do_mes)
         rev_rows = paineis.reviews_com_acesso(reviews_detalhe, reviews_detalhe_vivo, usuarios, grupos_acesso_do_usuario)
         extras["pdi_pedidos"] = _carregar_pdi_pedidos()
+        extras["pdi_base"] = _carregar_pdi_base()
         pedacos = paineis.montar(master, extras, rev_rows)
     except Exception:
         # Nunca deixa o painel sem publicar: mostra o erro no lugar das abas e segue.
